@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: payments-gateway/gateway
+    newName: payments-gateway/gateway
+    newTag: local
+  - name: payments-gateway/control-plane
+    newName: payments-gateway/control-plane
+    newTag: local
+  - name: payments-gateway/payments
+    newName: payments-gateway/payments
+    newTag: local
+patches:
+  - path: nodeport.yaml

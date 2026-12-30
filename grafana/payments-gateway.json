@@ -1,0 +1,105 @@
+{
+  "title": "Payments API Gateway",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Gateway request rate",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum(rate(gateway_requests_total[1m]))",
+          "legendFormat": "req/s"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Gateway latency",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(gateway_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(gateway_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Rate limit and spend rejects",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "rate(gateway_requests_limited_total[1m])",
+          "legendFormat": "rps limited"
+        },
+        {
+          "expr": "rate(gateway_spend_limited_total[1m])",
+          "legendFormat": "spend limited"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Fraud flags and blocks",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "rate(gateway_fraud_flags_total[1m])",
+          "legendFormat": "flagged"
+        },
+        {
+          "expr": "rate(gateway_fraud_blocks_total[1m])",
+          "legendFormat": "blocked"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Idempotent replays and conflicts",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "expr": "rate(gateway_idempotent_replays_total[1m])",
+          "legendFormat": "replays"
+        },
+        {
+          "expr": "rate(gateway_idempotency_conflicts_total[1m])",
+          "legendFormat": "conflicts"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Ledger charges, refunds, transfers",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "expr": "rate(payments_charges_total[1m])",
+          "legendFormat": "charges"
+        },
+        {
+          "expr": "rate(payments_refunds_total[1m])",
+          "legendFormat": "refunds"
+        },
+        {
+          "expr": "rate(payments_transfers_total[1m])",
+          "legendFormat": "transfers"
+        }
+      ]
+    }
+  ]
+}

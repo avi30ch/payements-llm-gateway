@@ -1,0 +1,197 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "cursor/**"]
+  pull_request:
+
+jobs:
+  gateway:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: payments
+          POSTGRES_PASSWORD: payments
+          POSTGRES_DB: payments_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U payments -d payments_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: gateway/go.sum
+      - name: Lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.64.8
+          working-directory: gateway
+      - name: Test
+        env:
+          REDIS_ADDR: localhost:6379
+          DATABASE_URL: postgres://payments:payments@localhost:5432/payments_test
+        run: go test ./... -race -count=1
+
+  payments:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: payments
+          POSTGRES_PASSWORD: payments
+          POSTGRES_DB: payments_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U payments -d payments_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: payments
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: payments/go.sum
+      - name: Test
+        env:
+          DATABASE_URL: postgres://payments:payments@localhost:5432/payments_test
+        run: go test ./... -race -count=1
+
+  control-plane:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: payments
+          POSTGRES_PASSWORD: payments
+          POSTGRES_DB: payments_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U payments -d payments_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: control-plane
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: control-plane/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Test
+        env:
+          DATABASE_URL: postgres://payments:payments@localhost:5432/payments_test
+          REDIS_URL: redis://localhost:6379
+        run: npm test
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start stack
+        run: docker compose up --build -d
+      - name: Wait for gateway
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/readyz && curl -fsS http://localhost:8090/readyz; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Demo charge and idempotent replay
+        run: |
+          charge=$(curl -fsS http://localhost:8080/v1/charges \
+            -H "X-API-Key: demo-api-key" \
+            -H "Idempotency-Key: compose-smoke-1" \
+            -H "Content-Type: application/json" \
+            -d '{"amount_cents":1999,"currency":"USD","card_fingerprint":"fp_compose","description":"compose smoke"}')
+          echo "$charge"
+          echo "$charge" | grep -q '"status":"succeeded"'
+          replay_headers=$(curl -fsS -D - -o /tmp/replay.json http://localhost:8080/v1/charges \
+            -H "X-API-Key: demo-api-key" \
+            -H "Idempotency-Key: compose-smoke-1" \
+            -H "Content-Type: application/json" \
+            -d '{"amount_cents":1999,"currency":"USD","card_fingerprint":"fp_compose","description":"compose smoke"}')
+          echo "$replay_headers"
+          echo "$replay_headers" | grep -qi 'Idempotent-Replayed: true'
+          merchants=$(curl -fsS http://localhost:8090/v1/merchants -H "X-Admin-Key: local-admin-key")
+          echo "$merchants"
+          echo "$merchants" | grep -q '"name":"demo"'
+          curl -fsS http://localhost:8090/openapi.yaml | grep -q "Payments API Gateway Control Plane"
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  kind-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kind and kubectl
+        run: |
+          curl -fsSL -o /tmp/kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
+          chmod +x /tmp/kind
+          sudo mv /tmp/kind /usr/local/bin/kind
+          curl -fsSL -o /tmp/kubectl "https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl"
+          chmod +x /tmp/kubectl
+          sudo mv /tmp/kubectl /usr/local/bin/kubectl
+      - name: Create cluster and deploy
+        run: ./scripts/kind-up.sh
+      - name: Smoke test gateway
+        run: ./scripts/k8s-smoke.sh
+      - name: Dump cluster state on failure
+        if: failure()
+        run: |
+          kubectl -n payments-gateway get pods,svc,hpa
+          kubectl -n payments-gateway describe pods
+          kubectl -n payments-gateway logs deploy/gateway --tail=100 || true
+          kubectl -n payments-gateway logs deploy/control-plane --tail=100 || true
+          kubectl -n payments-gateway logs deploy/payments --tail=100 || true
+      - name: Delete cluster
+        if: always()
+        run: kind delete cluster --name payments-gateway

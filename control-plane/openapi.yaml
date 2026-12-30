@@ -1,0 +1,260 @@
+openapi: 3.0.3
+info:
+  title: Payments API Gateway Control Plane
+  version: 1.0.0
+  description: |
+    Versioned REST API for merchants, API keys, request and spend limits, alerts, and live usage.
+    All business routes live under `/v1` and return JSON. Errors use a consistent envelope.
+servers:
+  - url: http://localhost:8090
+    description: Local docker compose
+security:
+  - AdminApiKey: []
+  - BearerAdmin: []
+tags:
+  - name: Merchants
+  - name: API Keys
+  - name: Limits
+  - name: Alerts
+  - name: Usage
+paths:
+  /healthz:
+    get:
+      security: []
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service is up
+  /readyz:
+    get:
+      security: []
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Postgres and Redis are reachable
+        "503":
+          description: A dependency is unavailable
+  /v1/merchants:
+    get:
+      tags: [Merchants]
+      summary: List merchants
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Paginated merchant list
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [Merchants]
+      summary: Create a merchant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MerchantCreate"
+      responses:
+        "201":
+          description: Merchant created. webhook_secret is returned once.
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/merchants/{merchantId}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Merchants]
+      summary: Get a merchant
+      responses:
+        "200":
+          description: Merchant
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Merchants]
+      summary: Update a merchant
+      responses:
+        "200":
+          description: Updated merchant
+    delete:
+      tags: [Merchants]
+      summary: Delete a merchant
+      responses:
+        "204":
+          description: Deleted
+  /v1/merchants/{merchantId}/api-keys:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [API Keys]
+      summary: List API keys
+      responses:
+        "200":
+          description: Paginated API keys. Secrets are never listed.
+    post:
+      tags: [API Keys]
+      summary: Create an API key
+      responses:
+        "201":
+          description: API key created. The secret is returned once.
+  /v1/merchants/{merchantId}/api-keys/{keyId}/rotate:
+    post:
+      tags: [API Keys]
+      summary: Rotate an API key
+      parameters:
+        - $ref: "#/components/parameters/MerchantId"
+        - $ref: "#/components/parameters/KeyId"
+      responses:
+        "201":
+          description: New key issued and the old key revoked
+  /v1/merchants/{merchantId}/api-keys/{keyId}:
+    delete:
+      tags: [API Keys]
+      summary: Revoke an API key
+      parameters:
+        - $ref: "#/components/parameters/MerchantId"
+        - $ref: "#/components/parameters/KeyId"
+      responses:
+        "200":
+          description: Key revoked
+  /v1/limits/{merchantId}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Limits]
+      summary: Get merchant request, spend, velocity, and fraud limits
+      responses:
+        "200":
+          description: Limits
+    put:
+      tags: [Limits]
+      summary: Replace merchant limits
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Limits"
+      responses:
+        "200":
+          description: Limits updated and published to Redis
+  /v1/merchants/{merchantId}/usage:
+    get:
+      tags: [Usage]
+      summary: Live request and spend counters
+      parameters:
+        - $ref: "#/components/parameters/MerchantId"
+      responses:
+        "200":
+          description: Usage counters from Redis
+  /v1/alerts:
+    get:
+      tags: [Alerts]
+      summary: List fraud alerts
+      parameters:
+        - name: merchant_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Paginated alerts
+components:
+  securitySchemes:
+    AdminApiKey:
+      type: apiKey
+      in: header
+      name: X-Admin-Key
+    BearerAdmin:
+      type: http
+      scheme: bearer
+  parameters:
+    MerchantId:
+      name: merchantId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    KeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+  responses:
+    Unauthorized:
+      description: Missing or invalid admin credentials
+    InvalidRequest:
+      description: Request failed validation
+    NotFound:
+      description: Resource not found
+    Conflict:
+      description: Resource conflict
+  schemas:
+    MerchantCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        webhook_url:
+          type: string
+        enabled:
+          type: boolean
+        limits:
+          $ref: "#/components/schemas/Limits"
+    Limits:
+      type: object
+      properties:
+        algorithm:
+          type: string
+          enum: [token_bucket, sliding_window]
+        limit:
+          type: integer
+        window_seconds:
+          type: integer
+        burst:
+          type: integer
+        refill_rate:
+          type: number
+        spend_limit_cents:
+          type: integer
+        spend_window_seconds:
+          type: integer
+        velocity_limit:
+          type: integer
+        velocity_window_seconds:
+          type: integer
+        fraud_flag_zscore:
+          type: number
+        fraud_block_zscore:
+          type: number
+        fraud_card_flag:
+          type: integer
+        fraud_card_block:
+          type: integer
+        fraud_velocity_flag:
+          type: integer
+        fraud_velocity_block:
+          type: integer
